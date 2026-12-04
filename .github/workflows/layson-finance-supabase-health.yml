@@ -48,3 +48,53 @@ jobs:
           done
           echo "::error::Supabase health check failed after 3 attempts."
           exit 1
+
+  notify-status-change:
+    name: Notify on failure and recovery
+    needs: database-health-check
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      HEALTH_STATUS: ${{ needs.database-health-check.result }}
+      REPOSITORY: ${{ github.repository }}
+      RUN_LINK: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+    steps:
+      - name: Create one alert issue on failure, close it on recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          alert_title="[Layson Finance] Supabase health check failure"
+          open_issue="$(gh issue list --repo "$REPOSITORY" --state open --limit 100 \
+            --json number,title \
+            --jq '.[] | select(.title == "[Layson Finance] Supabase health check failure") | .number' \
+            | head -n 1)"
+
+          if [[ "$HEALTH_STATUS" == "success" ]]; then
+            if [[ -n "$open_issue" ]]; then
+              gh issue comment "$open_issue" --repo "$REPOSITORY" \
+                --body "✅ 東京 Layson-Finance 的 Supabase 資料庫健康檢查已恢復正常。\n\n本次紀錄：$RUN_LINK"
+              gh issue close "$open_issue" --repo "$REPOSITORY" --reason completed
+              echo "Recovery notice added; alert issue closed."
+            else
+              echo "Health check OK; no open alert to resolve."
+            fi
+          elif [[ "$HEALTH_STATUS" == "failure" || "$HEALTH_STATUS" == "cancelled" ]]; then
+            if [[ -n "$open_issue" ]]; then
+              echo "An alert issue is already open (#$open_issue); skip duplicate notification."
+            else
+              printf '🔴 @Laysonisagoodmen\n\n**東京 Layson-Finance 的 Supabase 健康檢查失敗。**\n\n- 自動檢查狀態：%s\n- 執行紀錄：%s\n- 可能原因：專案暫停、API／金鑰設定、資料庫或網路異常。\n\n請開啟執行紀錄查看錯誤。提醒：此警報不代表記帳資料已遺失。\n\n恢復後，下一次成功的健康檢查會自動關閉本警報。\n' "$HEALTH_STATUS" "$RUN_LINK" > /tmp/layson-health-alert.md
+              gh issue create --repo "$REPOSITORY" \
+                --title "$alert_title" \
+                --assignee "Laysonisagoodmen" \
+                --body-file /tmp/layson-health-alert.md
+              echo "Created an issue and assigned it to the repository owner for notification."
+            fi
+          else
+            echo "Health check status: $HEALTH_STATUS (no alert issued)."
+          fi
