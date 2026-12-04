@@ -1,0 +1,50 @@
+name: Layson Finance - Supabase health check
+
+on:
+  schedule:
+    # UTC 00:17, 06:17, 12:17, 18:17
+    # Taiwan 08:17, 14:17, 20:17, 02:17
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  database-health-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: https://gntlfuxliqxlsnynjzqt.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.LAYSON_SUPABASE_PUBLISHABLE_KEY }}
+
+    steps:
+      - name: Ensure the Tokyo project's publishable key is configured
+        shell: bash
+        run: |
+          if [[ -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "::error::Missing repository secret LAYSON_SUPABASE_PUBLISHABLE_KEY (Tokyo Layson-Finance project)"
+            exit 1
+          fi
+
+      - name: Read-only PostgreSQL health check (3 attempts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="${SUPABASE_URL}/rest/v1/rpc/layson_health_check"
+          for attempt in 1 2 3; do
+            if response=$(curl --silent --show-error --fail-with-body \
+                 --connect-timeout 15 --max-time 40 \
+                 --request POST \
+                 --header "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
+                 --header "Content-Type: application/json" \
+                 --data '{}' \
+                 "$url"); then
+              printf '%s' "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("ok") is True, "Unexpected health check response"; print("Database replied OK at", data.get("database_time"))'
+              exit 0
+            fi
+            echo "Health check attempt ${attempt} failed"
+            if (( attempt < 3 )); then sleep 15; fi
+          done
+          echo "::error::Supabase health check failed after 3 attempts."
+          exit 1
